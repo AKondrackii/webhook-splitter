@@ -1,0 +1,33 @@
+# sudo cp deploy/webhook-splitter.service /etc/systemd/system/
+# sudo systemctl daemon-reload && sudo systemctl enable --now webhook-splitter
+#
+# Предполагаемая раскладка:
+#   /opt/webhook-splitter/            код + .venv
+#   /etc/webhook-splitter/config.yaml конфиг (рядом каталог webhooks/)
+#   /etc/webhook-splitter/env         секреты: CRM_WEBHOOK_SECRET=...  (chmod 600)
+#   /var/log/webhook-splitter/        логи (создаёт systemd, см. LogsDirectory)
+[Unit]
+Description=Webhook splitter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=webhook-splitter
+Group=webhook-splitter
+WorkingDirectory=/opt/webhook-splitter
+EnvironmentFile=-/etc/webhook-splitter/env
+ExecStart=/opt/webhook-splitter/.venv/bin/python -m splitter --config /etc/webhook-splitter/config.yaml
+Restart=on-failure
+RestartSec=3
+# Больше, чем server.shutdown_timeout в config.yaml
+TimeoutStopSec=45
+LimitNOFILE=65536
+LogsDirectory=webhook-splitter
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
