@@ -1,0 +1,29 @@
+services:
+  webhook-splitter:
+    image: ${WEBHOOK_SPLITTER_IMAGE:?Set WEBHOOK_SPLITTER_IMAGE to the image and tag}
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "${WEBHOOK_SPLITTER_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${WEBHOOK_SPLITTER_CONFIG_DIR:-./config}/config.yaml
+        target: /app/config/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WEBHOOK_SPLITTER_CONFIG_DIR:-./config}/webhooks
+        target: /app/config/webhooks
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: splitter-logs
+        target: /app/logs
+    restart: unless-stopped
+    stop_grace_period: 45s
+
+volumes:
+  splitter-logs:

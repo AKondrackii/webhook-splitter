@@ -32,11 +32,14 @@ jobs:
           load: true
           tags: webhook-splitter:test
 
-      - name: Check configuration and run tests in the image
+      - name: Check mounted configuration with Docker Compose
+        env:
+          WEBHOOK_SPLITTER_IMAGE: webhook-splitter:test
+          WEBHOOK_SPLITTER_CONFIG_DIR: ./tests/fixtures/config
+        run: docker compose run --rm --no-deps --pull never webhook-splitter --check
+
+      - name: Run tests in the image
         run: |
-          docker run --rm \
-            --mount "type=bind,source=$PWD/config,target=/app/config,readonly" \
-            webhook-splitter:test --check
           docker run --rm --entrypoint python \
             --mount "type=bind,source=$PWD/tests,target=/app/tests,readonly" \
             webhook-splitter:test -m unittest discover -s tests -v

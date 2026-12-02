@@ -24,19 +24,29 @@ python -m splitter -c config/config.yaml           # запустить
 
 ## Docker
 
-Образ собирается для `linux/amd64` и `linux/arm64`. Перед запуском подготовьте свой каталог
-`config/` и файл `.env` с переменными для конфигурации. Каталог и YAML-файлы
-должны быть доступны для чтения пользователю контейнера с UID `10001`.
+Образ собирается для `linux/amd64` и `linux/arm64`. Для запуска нужен Docker Compose 2.24
+или новее.
 
-```bash
-docker run --rm -p 8080:8080 --env-file .env \
-  --mount "type=bind,source=$PWD/config,target=/app/config,readonly" \
-  your-dockerhub-namespace/webhook-splitter:v1.0.0
-```
+1. Подготовьте `config/config.yaml` и добавьте хотя бы один включённый webhook в `config/webhooks/`.
+   Compose монтирует файл и каталог в `/app/config/` только для чтения. Они должны быть
+   доступны пользователю контейнера с UID `10001`. Другой каталог можно задать переменной
+   `WEBHOOK_SPLITTER_CONFIG_DIR`.
+2. Укажите в `.env` адрес образа, например
+   `WEBHOOK_SPLITTER_IMAGE=your-dockerhub-namespace/webhook-splitter:latest`, и добавьте
+   туда переменные, используемые в ваших YAML-файлах.
+3. Проверьте конфигурацию и запустите сервис.
 
-Для локальной сборки выполните `docker build -t webhook-splitter:local .` и подставьте
-`webhook-splitter:local` в команду запуска. Чтобы сохранить логи после удаления контейнера,
-подключите именованный том к `/app/logs`.
+   ```bash
+   docker compose run --rm webhook-splitter --check
+   docker compose up -d
+   ```
+
+Compose публикует порт `8080`. Для другого порта на хосте задайте `WEBHOOK_SPLITTER_PORT`;
+в контейнере оставьте `server.port: 8080`. При стандартном `logging.dir: ../logs` файлы логов
+хранятся в именованном томе `splitter-logs`.
+
+Для локальной сборки выполните `docker build -t webhook-splitter:local .` и укажите
+`WEBHOOK_SPLITTER_IMAGE=webhook-splitter:local`.
 
 ### Публикация релиза в Docker Hub
 
@@ -57,9 +67,8 @@ docker run --rm -p 8080:8080 --env-file .env \
   подставляйте числа, для логических — `true` или `false`. Секреты храните в окружении.
 * Опечатки в именах полей и неопределённые переменные — ошибка при старте, а не молчаливый пропуск.
 
-Все опции подробно прокомментированы в `config/webhooks/github.yaml`.
-Этот файл содержит демонстрационные адреса и секреты. Перед запуском с реальными webhook-ами
-замените URL и задайте свои секреты.
+Минимальный пример маршрута находится в `tests/fixtures/config/webhooks/smoke.yaml`.
+Для рабочего запуска укажите свои адреса получателей и секреты.
 
 ## Что и как пересылается
 
