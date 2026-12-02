@@ -51,12 +51,18 @@ Compose публикует порт `8080`. Для другого порта н�
 ### Публикация релиза в Docker Hub
 
 1. Создайте репозиторий `webhook-splitter` в Docker Hub и выпустите токен с правом записи.
-2. В GitHub откройте **Settings → Secrets and variables → Actions**. Добавьте переменную
-   `DOCKERHUB_USERNAME` с логином Docker Hub и секрет `DOCKERHUB_TOKEN` с токеном.
-   Для публикации в namespace организации задайте также переменную `DOCKERHUB_NAMESPACE`.
+2. В GitHub откройте **Settings → Secrets and variables → Actions**.
+   Во вкладке **Variables** создайте переменную репозитория `DOCKERHUB_USERNAME` с логином Docker Hub.
+   Во вкладке **Secrets** создайте секрет репозитория `DOCKERHUB_TOKEN` с токеном.
+   Для публикации в namespace организации добавьте переменную `DOCKERHUB_NAMESPACE`.
+   Если `DOCKERHUB_USERNAME` уже хранится в секрете репозитория, workflow использует его
+   при отсутствии одноимённой переменной.
 3. Опубликуйте GitHub Release из коммита с workflow. После проверки конфигурации и тестов
    GitHub Actions опубликует образ с тегом релиза, например `v1.0.0`. Стабильный релиз
    также обновит `latest`. Для предварительного релиза публикуется тег версии.
+
+Если публикация прервалась на авторизации, проверьте обе настройки и перезапустите задачу
+в разделе **Actions** через **Re-run failed jobs**.
 
 ## Конфигурация (YAML)
 
