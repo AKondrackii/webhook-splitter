@@ -112,7 +112,9 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         events = asyncio.Queue()
 
         async def receive(request):
-            events.put_nowait((await request.json(), request.headers.get("Authorization")))
+            events.put_nowait((
+                await request.json(), request.headers.get("Authorization"), request.headers.get("X-Webhook-Source"),
+            ))
             return web.Response(status=204)
 
         async def reject(request):
@@ -155,9 +157,10 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         failed = await asyncio.create_subprocess_exec(*command, env=env, stderr=asyncio.subprocess.PIPE)
         await asyncio.wait_for(failed.communicate(), 5)
         self.assertEqual(failed.returncode, 1)
-        event, authorization = await asyncio.wait_for(events.get(), 5)
+        event, authorization, source = await asyncio.wait_for(events.get(), 5)
         self.assertEqual(event["event"], "error")
         self.assertEqual(authorization, "Bearer test-token")
+        self.assertEqual(source, "webhook-splitter")
         self.assertNotIn("test-token", str(event))
         self.assertIn("Не удалось настроить логи", event["message"])
         self.assertTrue(events.empty())
@@ -168,17 +171,19 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             *command, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         try:
-            startup, authorization = await asyncio.wait_for(events.get(), 5)
+            startup, authorization, source = await asyncio.wait_for(events.get(), 5)
             self.assertEqual(startup["event"], "startup")
             self.assertEqual(authorization, "Bearer test-token")
+            self.assertEqual(source, "webhook-splitter")
             self.assertEqual(startup["port"], port)
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as client:
                 async with client.post(f"http://127.0.0.1:{port}/hooks/test", data=b"test") as response:
                     self.assertEqual(response.status, 202)
                     delivery_id = (await response.json())["delivery_id"]
-            error, authorization = await asyncio.wait_for(events.get(), 5)
+            error, authorization, source = await asyncio.wait_for(events.get(), 5)
             self.assertEqual(error["event"], "error")
             self.assertEqual(authorization, "Bearer test-token")
+            self.assertEqual(source, "webhook-splitter")
             self.assertIn(f"delivery={delivery_id}", error["message"])
             self.assertIn("HTTP 400", error["message"])
         finally:

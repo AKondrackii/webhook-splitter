@@ -89,7 +89,9 @@ class Notifications(logging.Handler):
             )
 
     async def _send(self, webhook: NotificationWebhook) -> None:
-        headers = {"Authorization": f"Bearer {webhook.token}"} if webhook.token else {}
+        headers = {"X-Webhook-Source": "webhook-splitter"}
+        if webhook.token:
+            headers["Authorization"] = f"Bearer {webhook.token}"
         async with aiohttp.ClientSession(headers=headers, cookie_jar=aiohttp.DummyCookieJar()) as session:
             while True:
                 payload = await self._queue.get()
