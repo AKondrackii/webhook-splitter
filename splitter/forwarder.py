@@ -1,4 +1,4 @@
-"""Асинхронная рассылка входящего webhook по выходным адресам с повторами."""
+"""Asynchronous webhook fan-out with retries."""
 from __future__ import annotations
 
 import asyncio
@@ -18,12 +18,12 @@ from .signing import compute_signature
 
 log = logging.getLogger("splitter.forwarder")
 
-# Заголовки, которые нельзя/не нужно пробрасывать «как есть»:
-#  * hop-by-hop (RFC 9110/9112) относятся к конкретному TCP-соединению;
-#  * host / content-length клиент выставит сам под новый адрес и тело;
-#  * accept-encoding / expect — договорённости с исходным отправителем.
-# Всё остальное (в т.ч. Cookie, Authorization, User-Agent, Content-Type,
-# Content-Encoding и любые X-* / подписи) передаётся без изменений.
+# Headers that should be omitted when forwarding:
+#  * hop-by-hop (RFC 9110/9112) headers apply to a specific TCP connection.
+#  * The client sets host and content-length for the new destination and body.
+#  * accept-encoding and expect apply to the original sender's connection.
+# All other headers (including Cookie, Authorization, User-Agent, Content-Type,
+# Content-Encoding, X-* headers and signatures) are forwarded unchanged.
 SKIP_HEADERS = frozenset({
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection",
     "te", "trailer", "trailers", "transfer-encoding", "upgrade",
@@ -37,8 +37,8 @@ class IncomingRequest:
     hook: str
     method: str
     query: tuple[tuple[str, str], ...]
-    headers: tuple[tuple[str, str], ...]   # список пар: сохраняет порядок и дубликаты
-    body: bytes                            # сырые байты, ровно как пришли
+    headers: tuple[tuple[str, str], ...]   # Pairs preserve order and duplicates.
+    body: bytes                            # Raw bytes exactly as received.
     remote: str | None
     received_at: float
     signature_header: str | None = None
@@ -96,7 +96,7 @@ def build_headers(req: IncomingRequest, out: Output) -> CIMultiDict[str]:
         headers[name] = value
 
     if out.signing is not None:
-        # Подпись пересчитывается секретом ЭТОГО выхода; исходная подпись заменяется.
+        # Recalculate the signature with this output's secret and replace the original.
         headers[out.signing.header] = compute_signature(out.signing, req.body)
     return headers
 
@@ -133,15 +133,15 @@ class Forwarder:
     async def start(self) -> None:
         self._session = aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(limit=0, ttl_dns_cache=300),
-            # Без cookie jar: иначе Set-Cookie из ответа одного получателя
-            # «протёк» бы в следующие запросы. Cookie передаём только из входящего запроса.
+            # Disable the cookie jar to prevent cookies from one output leaking
+            # into another. Forward cookies only from the incoming request.
             cookie_jar=aiohttp.DummyCookieJar(),
-            # Не добавлять свои Content-Type / User-Agent, если их не было во входящем.
+            # Preserve the absence of Content-Type and User-Agent.
             skip_auto_headers=("Content-Type", "User-Agent"),
         )
 
     def submit(self, req: IncomingRequest, hook: Hook) -> bool:
-        """Ставит доставки в очередь. False — сервис перегружен или останавливается."""
+        """Queue deliveries. Return False if the service is overloaded or shutting down."""
         if self._closing or len(self._tasks) + len(hook.outputs) > self._max_pending:
             return False
         for out in hook.outputs:
@@ -153,7 +153,7 @@ class Forwarder:
     async def close(self, timeout: float) -> None:
         self._closing = True
         if self._tasks:
-            log.info("Остановка: жду завершения %d доставок (до %.0f с)", len(self._tasks), timeout)
+            log.info("Shutting down: waiting for %d deliveries (up to %.0f s)", len(self._tasks), timeout)
             _, pending = await asyncio.wait(set(self._tasks), timeout=timeout)
             for task in pending:
                 task.cancel()
@@ -171,27 +171,27 @@ class Forwarder:
                 res = await self._attempt(req, out)
                 age = time.monotonic() - req.received_at
                 if res.ok:
-                    log.info("%s доставлено: status=%s попытка=%d/%d за %.2f с",
+                    log.info("%s delivered: status=%s attempt=%d/%d in %.2f s",
                              tag, res.status, attempt, policy.max_attempts, age)
                     return
                 if not res.retryable:
-                    log.error("%s НЕ ДОСТАВЛЕНО (повтор бесполезен): %s", tag, res.detail)
+                    log.error("%s DELIVERY FAILED (non-retryable): %s", tag, res.detail)
                     return
                 if attempt >= policy.max_attempts:
-                    log.error("%s НЕ ДОСТАВЛЕНО после %d попыток за %.1f с: %s",
+                    log.error("%s DELIVERY FAILED after %d attempts in %.1f s: %s",
                               tag, attempt, age, res.detail)
                     return
                 delay = policy.delay_for(attempt)
                 if res.retry_after is not None:
                     delay = min(max(delay, res.retry_after), policy.max_delay)
-                log.warning("%s попытка %d/%d неудачна (%s); повтор через %.1f с",
+                log.warning("%s attempt %d/%d failed (%s), retrying in %.1f s",
                             tag, attempt, policy.max_attempts, res.detail, delay)
                 await asyncio.sleep(delay)
         except asyncio.CancelledError:
-            log.error("%s НЕ ДОСТАВЛЕНО: сервис остановлен до завершения повторов", tag)
+            log.error("%s DELIVERY FAILED: service stopped before retries completed", tag)
             raise
         except Exception as e:
-            log.error("%s внутренняя ошибка при доставке: %s", tag, type(e).__name__)
+            log.error("%s internal delivery error: %s", tag, type(e).__name__)
 
     async def _attempt(self, req: IncomingRequest, out: Output) -> _Attempt:
         assert self._session is not None
@@ -205,7 +205,7 @@ class Forwarder:
                     url,
                     data=req.body or None,
                     headers=headers,
-                    allow_redirects=False,  # редирект превратил бы POST в GET и потерял тело
+                    allow_redirects=False,  # A redirect could turn POST into GET and lose the body.
                     timeout=aiohttp.ClientTimeout(total=out.timeout),
                 ) as resp:
                     status = resp.status
@@ -219,6 +219,6 @@ class Forwarder:
                         retry_after=_parse_retry_after(resp.headers.get("Retry-After")) if status in (429, 503) else None,
                     )
         except asyncio.TimeoutError:
-            return _Attempt(ok=False, retryable=True, detail=f"таймаут {out.timeout:g} с")
+            return _Attempt(ok=False, retryable=True, detail=f"timeout after {out.timeout:g} s")
         except (aiohttp.ClientError, OSError) as e:
             return _Attempt(ok=False, retryable=True, detail=type(e).__name__)

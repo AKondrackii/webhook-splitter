@@ -1,4 +1,4 @@
-"""Фоновые HTTP-уведомления о запуске и ошибках сервиса."""
+"""Background HTTP notifications for service startup and errors."""
 from __future__ import annotations
 
 import asyncio
@@ -41,12 +41,12 @@ class Notifications(logging.Handler):
             try:
                 await asyncio.wait_for(self._queue.join(), timeout=5)
             except asyncio.TimeoutError:
-                log.warning("Не удалось отправить все уведомления до остановки")
+                log.warning("Failed to send all notifications before shutdown")
             finally:
                 self._worker.cancel()
                 await asyncio.gather(self._worker, return_exceptions=True)
         if self._dropped:
-            log.warning("Пропущено уведомлений из-за переполнения очереди: %d", self._dropped)
+            log.warning("Notifications dropped because the queue was full: %d", self._dropped)
         self.close()
 
     def _enqueue(self, event: str, message: str, **fields: Any) -> None:
@@ -66,11 +66,11 @@ class Notifications(logging.Handler):
         except asyncio.QueueFull:
             self._dropped += 1
             if self._dropped == 1:
-                log.warning("Очередь уведомлений переполнена")
+                log.warning("Notification queue is full")
 
     def startup(self, hooks_count: int) -> None:
         self._enqueue(
-            "startup", "Сервис запущен",
+            "startup", "Service started",
             host=self.settings.host, port=self.settings.port, hooks_count=hooks_count,
         )
 
@@ -101,8 +101,8 @@ class Notifications(logging.Handler):
                         timeout=aiohttp.ClientTimeout(total=webhook.timeout),
                     ) as response:
                         if not 200 <= response.status < 300:
-                            log.warning("Уведомление %s не доставлено: HTTP %d", payload["event"], response.status)
+                            log.warning("Notification %s failed: HTTP %d", payload["event"], response.status)
                 except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ValueError) as exc:
-                    log.warning("Уведомление %s не доставлено: %s", payload["event"], type(exc).__name__)
+                    log.warning("Notification %s failed: %s", payload["event"], type(exc).__name__)
                 finally:
                     self._queue.task_done()

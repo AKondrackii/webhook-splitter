@@ -1,4 +1,4 @@
-"""HMAC-подписи webhook: и для проверки входящих, и для подписи исходящих."""
+"""HMAC signatures for verifying incoming webhooks and signing outgoing requests."""
 from __future__ import annotations
 
 import base64
@@ -20,7 +20,7 @@ class Signing:
 
 
 def compute_signature(signing: Signing, body: bytes) -> str:
-    """Значение заголовка подписи: prefix + HMAC(secret, body)."""
+    """Return the signature header value: prefix + HMAC(secret, body)."""
     digest = hmac.new(
         signing.secret.encode("utf-8"), body, getattr(hashlib, signing.algorithm)
     ).digest()

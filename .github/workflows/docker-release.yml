@@ -48,6 +48,15 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: kondrackii/webhook-splitter:latest
+          build-args: |
+            BUILD_VERSION=${{ github.event.release.tag_name }}
+
+      - name: Check packaged version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          actual_version="$(docker run --rm --entrypoint python kondrackii/webhook-splitter:latest -c 'from splitter import __version__; print(__version__)')"
+          test "$actual_version" = "$RELEASE_TAG"
 
       - name: Check mounted configuration with Docker Compose
         run: |
@@ -86,3 +95,5 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BUILD_VERSION=${{ github.event.release.tag_name }}

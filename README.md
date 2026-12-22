@@ -1,58 +1,65 @@
 # webhook-splitter
 
-Webhook-splitter принимает webhook от внешней системы по одному URL и параллельно
-пересылает его нескольким получателям. Например, событие об оплате можно отправить
-одновременно в CRM, аналитику и сервис уведомлений.
+English | [Русский](README.ru.md)
+
+Webhook-splitter accepts webhooks from an external system at a single URL and
+forwards them to multiple recipients in parallel. For example, a payment event
+can be sent to a CRM, an analytics platform and a notification service.
 
 ```mermaid
 flowchart LR
-    A[Источник событий] -->|POST /hooks/orders| B[webhook-splitter]
+    A[Event source] -->|POST /hooks/orders| B[webhook-splitter]
     B --> C[CRM]
-    B --> D[Аналитика]
-    B --> E[Уведомления]
+    B --> D[Analytics]
+    B --> E[Notifications]
 ```
 
-- Сервис сразу отвечает отправителю `202 Accepted` после приёма в очередь.
-- Тело запроса передаётся байт-в-байт, включая JSON и сжатые gzip-данные. Заголовки
-  авторизации, cookies и параметры запроса сохраняются по умолчанию.
-- Доставка каждому получателю выполняется независимо. При временной ошибке сервис
-  повторяет запрос только к этому получателю.
-- Для входящих запросов можно включить проверку HMAC-подписи, а для каждого
-  получателя — сформировать подпись с его собственным секретом.
+- The service responds with `202 Accepted` as soon as the request is queued.
+- The request body is forwarded byte for byte, including JSON and gzip-compressed
+  data. Authorization headers, cookies and query parameters are preserved by default.
+- Delivery to each recipient runs independently. Temporary failures trigger retries
+  for the affected recipient.
+- Incoming webhook signatures can be verified using HMAC. Each recipient can
+  use a separate signing secret for outgoing requests.
 
-## Запуск через Docker Compose
+## Running with Docker Compose
 
-Образ `kondrackii/webhook-splitter:latest` собирается для `linux/amd64` и
-`linux/arm64`. Требуется Docker с Compose 2.24 или новее.
+The `kondrackii/webhook-splitter:latest` image supports `linux/amd64` and
+`linux/arm64`. Docker with Compose 2.24 or newer is required.
 
-В каталоге проекта уже есть [compose.yaml](compose.yaml), [.env.example](.env.example)
-и [config/config.yaml](config/config.yaml).
+The version in logs and system notifications reflects the GitHub Release tag
+passed when building the image. For manual builds, specify
+`--build-arg BUILD_VERSION=v1.2.3`. The default build version is `dev`.
 
-### 1. Подготовьте окружение
+The repository includes [compose.yaml](compose.yaml), [.env.example](.env.example)
+and [config/config.yaml](config/config.yaml).
+
+### 1. Prepare the environment
 
 ```bash
 cp .env.example .env
 mkdir -p config/webhooks
 ```
 
-Файл `.env` предназначен для секретов из YAML-конфигурации. Порт на хосте и пути
-монтирования заданы в `compose.yaml`. Сервис доступен по `127.0.0.1:8080`.
-В контейнере оставьте `server.port: 8080`. Каталог `./config` монтируется в
-`/app/config` только для чтения, логи — в `/app/logs` с правом записи.
+The `.env` file holds secrets referenced by the YAML configuration.
+The host port and volume mounts are defined in `compose.yaml`. The service is
+available at `127.0.0.1:8080`. Keep `server.port: 8080` inside the container.
+The `./config` directory is mounted read-only at `/app/config`, with writable
+logs at `/app/logs`.
 
-Контейнер работает от пользователя с UID `10001`. На Linux подготовьте каталог
-логов на хосте и предоставьте этому пользователю право записи.
+The container runs as UID `10001`. On Linux, prepare the host log directory
+and grant that user write access.
 
 ```bash
 sudo mkdir -p /var/log/webhook-splitter
 sudo chown 10001:10001 /var/log/webhook-splitter
 ```
 
-Файлы конфигурации должны быть доступны пользователю контейнера для чтения.
+Configuration files must be readable by the container user.
 
-### 2. Настройте получателей
+### 2. Configure recipients
 
-Создайте файл `config/webhooks/orders.yaml` со следующим содержимым.
+Create `config/webhooks/orders.yaml` with the following content.
 
 ```yaml
 path: /hooks/orders
@@ -64,10 +71,10 @@ outputs:
     url: https://analytics.example.com/webhooks/orders
 ```
 
-Замените адреса на реальные URL получателей, доступные из контейнера. Теперь каждый
-POST-запрос на `/hooks/orders` будет отправлен в CRM и аналитику.
+Replace the example URLs with recipient addresses reachable from the container.
+Every POST request to `/hooks/orders` will now be forwarded to the CRM and analytics service.
 
-### 3. Запустите сервис
+### 3. Start the service
 
 ```bash
 docker compose pull
@@ -75,7 +82,7 @@ docker compose run --rm webhook-splitter --check
 docker compose up -d
 ```
 
-Проверьте состояние сервиса.
+Check the service status.
 
 ```bash
 curl http://localhost:8080/healthz
@@ -85,7 +92,7 @@ curl http://localhost:8080/healthz
 {"status":"ok","pending_deliveries":0}
 ```
 
-### 4. Отправьте тестовый webhook
+### 4. Send a test webhook
 
 ```bash
 curl -i http://localhost:8080/hooks/orders \
@@ -93,70 +100,72 @@ curl -i http://localhost:8080/hooks/orders \
   -d '{"event":"order.paid","order_id":123}'
 ```
 
-В ответ придёт статус HTTP `202` и JSON с идентификатором `delivery_id`.
-По этому идентификатору можно найти результат доставки каждому получателю в логах.
+The service returns HTTP `202` and a JSON response containing a `delivery_id`.
+Use this identifier to find the delivery result for each recipient in the logs.
 
-## Доступ через Nginx
+## Access through Nginx
 
-Если Nginx работает на том же хосте, используйте [пример конфигурации](deploy/nginx.conf).
-Замените `webhook.example.com` на свой домен. Прокси передаёт запросы на
-`127.0.0.1:8080` с сохранением пути и параметров URL.
+If Nginx runs on the same host, use the [example configuration](deploy/nginx.conf).
+Replace `webhook.example.com` with your own domain. The proxy forwards requests
+to `127.0.0.1:8080`, preserving the URL path and query parameters.
 
 ```bash
 sudo cp deploy/nginx.conf /etc/nginx/conf.d/webhook-splitter.conf
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-Публичный домен настройте с HTTPS. Значение `client_max_body_size` в Nginx
-согласуйте с `server.max_body_size_mb` в `config/config.yaml`.
+Configure HTTPS for the public domain. Set Nginx's `client_max_body_size`
+to match `server.max_body_size_mb` in `config/config.yaml`.
 
-## Конфигурация
+## Configuration
 
-Глобальные настройки находятся в `config/config.yaml`. Каждый файл
-`config/webhooks/*.yaml` или `*.yml` описывает отдельный входящий webhook.
-Имена файлов, начинающиеся с `_` или `.`, игнорируются. При старте необходим хотя бы
-один включённый webhook.
+Global settings are stored in `config/config.yaml`. Each
+`config/webhooks/*.yaml` or `*.yml` file defines a separate incoming webhook.
+Files beginning with `_` or `.` are ignored. At least one enabled webhook
+is required to start the service.
 
-### Входящий webhook
+### Incoming webhook
 
-| Параметр | Назначение |
+| Setting | Description |
 |---|---|
-| `path` | Путь приёма, например `/hooks/orders` |
-| `methods` | Допустимые HTTP-методы (`POST` по умолчанию) |
-| `enabled` | `false` отключает webhook |
-| `response_status` | HTTP-статус успешного приёма, по умолчанию `202` |
-| `outputs` | Список получателей |
+| `path` | Incoming request path, e.g. `/hooks/orders` |
+| `methods` | Allowed HTTP methods (`POST` by default) |
+| `enabled` | `false` disables the webhook |
+| `response_status` | HTTP status for accepted requests, defaults to `202` |
+| `outputs` | List of recipients |
 
-Поддерживаются методы `GET`, `POST`, `PUT`, `PATCH`, `DELETE`. Путь `/healthz`
-зарезервирован для проверки состояния сервиса.
+Supported HTTP methods are `GET`, `POST`, `PUT`, `PATCH` and `DELETE`.
+The `/healthz` path is reserved for health checks.
 
-### Получатели (`outputs`)
+### Recipients (`outputs`)
 
-| Параметр | Назначение |
+| Setting | Description |
 |---|---|
-| `url` | Обязательный HTTP(S)-адрес получателя |
-| `name` | Имя получателя для логов |
-| `enabled` | `false` отключает получателя |
-| `method` | Переопределяет HTTP-метод входящего запроса |
-| `timeout` | Таймаут одной попытки доставки в секундах |
-| `retry` | Индивидуальные настройки повторов |
-| `headers` | Добавляет или переопределяет заголовки |
-| `remove_headers` | Удаляет перечисленные заголовки |
-| `forward_query` | `false` отключает передачу параметров входящего URL |
+| `url` | Required HTTP(S) recipient URL |
+| `name` | Recipient name used in logs |
+| `enabled` | `false` disables the recipient |
+| `method` | Overrides the incoming request's HTTP method |
+| `timeout` | Timeout for one delivery attempt, in seconds |
+| `retry` | Recipient-specific retry settings |
+| `headers` | Adds or overrides headers |
+| `remove_headers` | Removes the listed headers |
+| `forward_query` | `false` disables forwarding incoming URL query parameters |
 
-### Подписи и секреты
+### Signatures and secrets
 
-В YAML-файлах поддерживаются ссылки на переменные окружения `${ENV_VAR}` и
-`${ENV_VAR:-default}`. Храните секреты в `.env` (Compose передаёт их контейнеру).
+YAML values can reference environment variables using `${ENV_VAR}` or
+`${ENV_VAR:-default}`. Store secrets in `.env` so Compose passes them
+to the container.
 
-Для входящей проверки подписи и отдельного секрета получателя добавьте переменные в `.env`.
+To verify incoming signatures and sign requests for a particular recipient,
+add separate secrets to `.env`.
 
 ```dotenv
 INCOMING_WEBHOOK_SECRET=your-source-secret
 CRM_WEBHOOK_SECRET=your-crm-secret
 ```
 
-Настройте подписи в `config/webhooks/orders.yaml`.
+Configure signatures in `config/webhooks/orders.yaml`.
 
 ```yaml
 path: /hooks/orders
@@ -171,45 +180,47 @@ outputs:
     url: https://analytics.example.com/webhooks/orders
 ```
 
-Сервис проверит входящую подпись и при ошибке вернёт `401`. Для CRM подпись будет
-пересчитана, для аналитики исходная подпись сохранится.
+The service verifies the incoming signature and returns `401` if verification fails.
+It recalculates the signature for the CRM and preserves the original signature
+for analytics.
 
-| Параметр | Значение по умолчанию |
+| Setting | Default |
 |---|---|
-| `secret` | Подпись отключена, если секрет отсутствует |
-| `signature_header` | Обязателен на входе при наличии секрета, на выходе — `X-Webhook-Signature` |
-| `signature_algorithm` | `sha256` (также `sha1`, `sha384`, `sha512`) |
-| `signature_encoding` | `hex` (также `base64`) |
-| `signature_prefix` | Название алгоритма и `=`, например `sha256=` |
+| `secret` | Signing or verification is disabled if no secret is set |
+| `signature_header` | Required for incoming verification when using a secret, defaults to `X-Webhook-Signature` for outputs |
+| `signature_algorithm` | `sha256` (also `sha1`, `sha384`, `sha512`) |
+| `signature_encoding` | `hex` (also `base64`) |
+| `signature_prefix` | Algorithm name followed by `=`, e.g. `sha256=` |
 
-### Лимиты и повторы
+### Limits and retries
 
-Основные параметры задаются в `config/config.yaml`.
+Global limits and default retry settings are defined in `config/config.yaml`.
 
-| Параметр | По умолчанию |
+| Setting | Default |
 |---|---|
-| `server.max_body_size_mb` | 10 МБ |
-| `server.max_concurrent_requests` | 200 параллельных исходящих HTTP-запросов |
-| `server.max_pending_deliveries` | 10000 незавершённых доставок |
-| `server.shutdown_timeout` | 30 секунд ожидания доставок при остановке |
-| `defaults.timeout` | 10 секунд на попытку |
-| `defaults.retry.max_attempts` | 5 попыток, включая первую |
+| `server.max_body_size_mb` | 10 MB |
+| `server.max_concurrent_requests` | 200 concurrent outgoing HTTP requests |
+| `server.max_pending_deliveries` | 10,000 pending deliveries |
+| `server.shutdown_timeout` | 30 seconds to wait for deliveries at shutdown |
+| `defaults.timeout` | 10 seconds per attempt |
+| `defaults.retry.max_attempts` | 5 attempts, including the first |
 
-При сетевых ошибках, таймаутах и HTTP-статусах `408`, `425`, `429`, `500`, `502`,
-`503`, `504` доставка повторяется с экспоненциальным увеличением интервала и
-случайным разбросом. Для `429` и `503` учитывается заголовок `Retry-After`.
-Остальные статусы вне диапазона 2xx завершают доставку без повторов по умолчанию.
-Настройки `defaults.retry` можно переопределять для каждого получателя.
+Network errors, timeouts and HTTP status codes `408`, `425`, `429`, `500`,
+`502`, `503` and `504` trigger retries with exponential backoff and jitter.
+The service honors the `Retry-After` header for `429` and `503`.
+Other non-2xx responses fail without retries by default.
+Each recipient can override the `defaults.retry` settings.
 
-При переполнении очереди сервис возвращает `503` с заголовком `Retry-After: 5`.
+When the delivery queue is full, the service returns `503` with
+`Retry-After: 5`.
 
-## Просмотр логов и управление
+## Logs and management
 
-### Системный webhook
+### System webhook
 
-Один системный webhook получает уведомления о запуске и всех ошибках.
-По умолчанию он отключён. Для включения укажите адрес в `environment` сервиса
-`webhook-splitter` в `compose.yaml`.
+A single system webhook receives notifications about startup and all errors.
+It is disabled by default. To enable it, set the following values in the
+`webhook-splitter` service's `environment` in `compose.yaml`.
 
 ```yaml
 environment:
@@ -218,84 +229,90 @@ environment:
   SYSTEM_WEBHOOK_TIMEOUT: "5"
 ```
 
-Токен задайте в `.env`, который Compose передаёт через `env_file`.
+Set the token in `.env`, which Compose passes through `env_file`.
 
 ```dotenv
 SYSTEM_WEBHOOK_TOKEN=your-token
 ```
 
-Также его можно передать непосредственно в `environment`. Если указан
-`SYSTEM_WEBHOOK_TOKEN`, сервис отправляет заголовок `Authorization: Bearer <token>`
-с каждым уведомлением. Для адресов без авторизации оставьте токен пустым.
-После изменения выполните `docker compose up -d --force-recreate`.
-Для запуска без Docker можно задать те же переменные окружения или параметры
-`notifications.system` в `config/config.yaml`. Уведомления отправляются
-на общий URL методом `POST` с JSON:
+You can also pass it directly in `environment`. When `SYSTEM_WEBHOOK_TOKEN`
+is set, the service sends an `Authorization: Bearer <token>` header with
+each notification. Leave the token empty for recipients without authentication.
+Apply changes with `docker compose up -d --force-recreate`.
 
-- `event: startup` — после успешного запуска HTTP-сервера. Дополнительно
-  передаются `host`, `port` и `hooks_count`.
-- `event: error` — общий webhook для всех записей ERROR/CRITICAL, включая
-  окончательно недоставленные запросы, переполнение очереди, ошибки настройки
-  логов и аварийную остановку. Дополнительно передаются `level` и `logger`.
+When running without Docker, use the same environment variables or the
+`notifications.system` settings in `config/config.yaml`. Notifications
+are posted as JSON to the system webhook URL.
 
-Оба события содержат `service`, `version`, `hostname`, `timestamp` (UTC)
-и `message`. Заголовок `X-Webhook-Source: webhook-splitter` позволяет
-маршрутизировать системные события в webhook-bot. Временные сбои доставки (WARNING) не отправляются, пока доставка
-не завершится окончательной ошибкой. Если глобальный config.yaml невозможно
-загрузить, адрес webhook ещё неизвестен, поэтому ошибка выводится в stderr.
-Подробности ошибок YAML остаются в локальном выводе.
+- `event: startup` is sent after the HTTP server starts successfully. Additional
+  fields include `host`, `port` and `hooks_count`.
+- `event: error` covers all ERROR/CRITICAL log records, including failed
+  deliveries, queue overflow, logging setup failures and service crashes.
+  Additional fields include `level` and `logger`.
 
-Уведомления отправляются в фоне, одной попыткой, с отдельной очередью на 1000
-событий. Сбой отправки уведомления записывается как WARNING. При остановке
-сервис ждёт отправки уведомлений до 5 секунд. Команда `--check` проверяет
-настройки без отправки уведомлений.
+Both events contain `service`, `version`, `hostname`, `timestamp` (UTC)
+and `message`. The `X-Webhook-Source: webhook-splitter` header enables
+routing of system events in webhook-bot. Temporary delivery failures (WARNING)
+are omitted from system notifications. A final delivery failure triggers an
+error notification. If the global config.yaml cannot be loaded, the error is
+written to stderr because the webhook address is unavailable. YAML error
+details are kept in the local output.
 
-### Логи
+Notifications are sent in the background with one attempt per event and a
+separate queue with a capacity of 1,000 events. Failed notification deliveries
+are logged at WARNING. During shutdown, the service waits for notifications
+for up to 5 seconds. The `--check` option validates configuration without
+sending notifications.
+
+### Logs
 
 ```bash
 docker compose ps
 docker compose logs -f webhook-splitter
 ```
 
-При стандартных настройках файлы логов сохраняются на хосте в `/var/log/webhook-splitter`.
+By default, log files are stored on the host in `/var/log/webhook-splitter`.
 
-- `webhook-splitter.log` — события приёма и доставки, включая ошибки.
-- `webhook-splitter.error.log` — ошибки и окончательно недоставленные webhook-и.
+- `webhook-splitter.log` records incoming requests and delivery events, including errors.
+- `webhook-splitter.error.log` records errors and failed deliveries.
 
-Логи содержат идентификатор доставки (`delivery`), имя webhook-а (`hook`) и имя
-получателя (`output`). Тела запросов, заголовки и полные URL получателей не
-записываются. Для ротации файлов используйте logrotate, адаптировав
-[пример конфигурации](deploy/logrotate.conf) под пользователя и группу с UID/GID `10001`.
+Logs include the delivery ID (`delivery`), webhook name (`hook`) and recipient
+name (`output`). Request bodies, headers and full recipient URLs are omitted.
+To rotate log files, use logrotate and adapt the
+[example configuration](deploy/logrotate.conf) for the user and group with
+UID/GID `10001`.
 
-Изменения YAML и `.env` применяются после пересоздания контейнера.
+YAML and `.env` changes take effect after the container is recreated.
 
 ```bash
 docker compose run --rm webhook-splitter --check
 docker compose up -d --force-recreate
 ```
 
-Для обновления образа выполните следующие команды.
+To update the image, run the following commands.
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-Для остановки сервиса выполните следующую команду.
+To stop the service, run the following command.
 
 ```bash
 docker compose down
 ```
 
-## Особенности доставки
+## Delivery behavior
 
-- HTTP `202` подтверждает приём webhook-а в очередь. Фактический результат
-  доставки каждому получателю фиксируется в логах.
-- Очередь хранится в памяти. При аварийной остановке незавершённые доставки теряются.
-  При штатной остановке сервис ждёт их завершения до `server.shutdown_timeout`.
-- Повторы могут привести к повторной обработке одного события получателем.
-- HTTP-заголовки, относящиеся к соединению, исключаются. Заголовки `Host` и
-  `Content-Length` формируются для получателя. Сервис добавляет
-  `X-Forwarded-For`, `X-Forwarded-Host` и `X-Webhook-Splitter-Delivery`.
-- Проверка входящих HMAC-подписей выполняется по сырому телу запроса. Подписи,
-  использующие timestamp в вычислении (например, Stripe), не поддерживаются.
+- HTTP `202` confirms that the webhook has been queued. The logs record the
+  actual delivery result for each recipient.
+- The queue is stored in memory. Pending deliveries are lost if the service
+  crashes. During graceful shutdown, the service waits for them up to
+  `server.shutdown_timeout`.
+- Recipients may process the same event multiple times due to retries.
+- Connection-specific HTTP headers are omitted. The service generates the
+  `Host` and `Content-Length` headers for the recipient and adds
+  `X-Forwarded-For`, `X-Forwarded-Host` and `X-Webhook-Splitter-Delivery`.
+- Incoming HMAC signatures are verified against the raw request body.
+  Signatures that include a timestamp in the calculation (e.g. Stripe)
+  are unsupported.

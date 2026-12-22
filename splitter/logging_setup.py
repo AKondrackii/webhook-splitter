@@ -1,12 +1,12 @@
-"""Логирование в файлы.
+"""File logging.
 
-Ротацию сервис НЕ делает — этим занимается logrotate (см. deploy/logrotate.conf).
-WatchedFileHandler сам переоткрывает файл, если logrotate его переименовал/пересоздал,
-поэтому ни копирования с обрезкой (copytruncate), ни сигналов сервису не нужно.
+Log rotation is handled by logrotate (see deploy/logrotate.conf).
+WatchedFileHandler automatically reopens renamed or recreated log files.
+No copytruncate or signals are needed.
 
-Файлы:
-  webhook-splitter.log        — всё от уровня logging.level и выше
-  webhook-splitter.error.log  — только ERROR/CRITICAL (недоставленные webhook, падения)
+Files:
+  webhook-splitter.log        - all messages at logging.level or higher
+  webhook-splitter.error.log  - ERROR/CRITICAL (failed deliveries and crashes)
 """
 from __future__ import annotations
 
@@ -48,5 +48,5 @@ def setup_logging(settings: Settings) -> None:
         handler.setFormatter(formatter)
         root.addHandler(handler)
 
-    # Шумные библиотечные логгеры: нужны только предупреждения и ошибки.
+    # Limit noisy library loggers to warnings and errors.
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)

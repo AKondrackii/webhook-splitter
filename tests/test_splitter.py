@@ -162,7 +162,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(authorization, "Bearer test-token")
         self.assertEqual(source, "webhook-splitter")
         self.assertNotIn("test-token", str(event))
-        self.assertIn("Не удалось настроить логи", event["message"])
+        self.assertIn("Failed to configure logging", event["message"])
         self.assertTrue(events.empty())
 
         settings["logging"]["dir"] = str(Path(temp.name) / "logs")
@@ -221,14 +221,15 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
 
         async with Notifications(settings) as notifications:
             notifications.startup(1)
-            logging.getLogger("splitter.forwarder").warning("Временная ошибка")
-            logging.getLogger("splitter.forwarder").error("Окончательная ошибка доставки")
-            logging.getLogger("splitter.server").critical("Аварийная ошибка")
+            logging.getLogger("splitter.forwarder").warning("Temporary failure")
+            logging.getLogger("splitter.forwarder").error("Final delivery failure")
+            logging.getLogger("splitter.server").critical("Service crash")
             await asyncio.wait_for(delivered.wait(), 5)
 
         self.assertEqual([event["event"] for event in events], ["startup", "error", "error"])
         self.assertEqual(events[0]["hooks_count"], 1)
-        self.assertEqual(events[1]["message"], "Окончательная ошибка доставки")
+        self.assertEqual(events[0]["message"], "Service started")
+        self.assertEqual(events[1]["message"], "Final delivery failure")
         self.assertEqual(events[1]["logger"], "splitter.forwarder")
         self.assertEqual(events[2]["level"], "CRITICAL")
         self.assertTrue(all(event["service"] == "webhook-splitter" for event in events))

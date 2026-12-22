@@ -1,10 +1,10 @@
-"""Загрузка и валидация конфигурации (YAML).
+"""YAML configuration loading and validation.
 
-* config.yaml          — глобальные настройки сервиса;
-* webhooks/<имя>.yaml  — один файл = один входящий webhook + список выходных.
+* config.yaml          - global service settings.
+* webhooks/<name>.yaml - one incoming webhook and its outputs per file.
 
-В любом строковом значении можно использовать ``${ENV_VAR}`` или
-``${ENV_VAR:-значение по умолчанию}`` — так секреты не попадают в файлы.
+Any string can reference an environment variable using ``${ENV_VAR}`` or
+``${ENV_VAR:-default}`` to keep secrets out of configuration files.
 """
 from __future__ import annotations
 
@@ -29,19 +29,19 @@ RESERVED_PATHS = {"/healthz"}
 
 
 class ConfigError(Exception):
-    """Ошибка в конфигурации (сообщение рассчитано на человека)."""
+    """Human-readable configuration error."""
 
 
 # --------------------------------------------------------------------------- #
-# Модель
+# Model
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True)
 class RetryPolicy:
-    max_attempts: int = 5          # всего попыток, включая первую
-    initial_delay: float = 1.0     # пауза перед 2-й попыткой, сек
-    backoff_factor: float = 2.0    # множитель паузы после каждой неудачи
-    max_delay: float = 60.0        # потолок паузы, сек
-    jitter: float = 0.2            # случайный разброс паузы ±20 %
+    max_attempts: int = 5          # Total attempts, including the first.
+    initial_delay: float = 1.0     # Delay before the second attempt, in seconds.
+    backoff_factor: float = 2.0    # Delay multiplier after each failure.
+    max_delay: float = 60.0        # Maximum delay, in seconds.
+    jitter: float = 0.2            # Random delay variation of ±20%.
     retry_statuses: tuple[int, ...] = (408, 425, 429, 500, 502, 503, 504)
 
     def delay_for(self, failed_attempt: int) -> float:
@@ -58,7 +58,7 @@ class RetryPolicy:
 class Output:
     name: str
     url: str
-    method: str | None             # None = тот же метод, что и во входящем
+    method: str | None             # None preserves the incoming HTTP method.
     timeout: float
     retry: RetryPolicy
     signing: Signing | None
@@ -68,7 +68,7 @@ class Output:
 
     @property
     def target(self) -> str:
-        """scheme://host — для логов (путь/query могут содержать токены)."""
+        """Return scheme://host for logging without paths or queries that may contain tokens."""
         parts = urlsplit(self.url)
         return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
 
@@ -79,7 +79,7 @@ class Hook:
     path: str
     methods: tuple[str, ...]
     response_status: int
-    signing: Signing | None        # проверка подписи входящего запроса
+    signing: Signing | None        # Incoming request signature verification.
     outputs: tuple[Output, ...]
     source: Path
 
@@ -109,7 +109,7 @@ class Settings:
 
 
 # --------------------------------------------------------------------------- #
-# Хелперы
+# Helpers
 # --------------------------------------------------------------------------- #
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}")
 _HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", re.ASCII)
@@ -125,7 +125,7 @@ def _expand_env(value: Any) -> Any:
                 return found
             if default is not None:
                 return default
-            raise ConfigError(f"переменная окружения {name} не задана")
+            raise ConfigError(f"environment variable {name} is not set")
         return _ENV_RE.sub(repl, value)
     if isinstance(value, dict):
         return {k: _expand_env(v) for k, v in value.items()}
@@ -139,13 +139,13 @@ def _load_yaml(path: Path) -> dict[str, Any]:
         with path.open(encoding="utf-8") as f:
             data = yaml.safe_load(f)
     except (OSError, UnicodeError) as e:
-        raise ConfigError(f"{path}: не удалось прочитать файл: {e}") from e
+        raise ConfigError(f"{path}: failed to read file: {e}") from e
     except yaml.YAMLError as e:
-        raise ConfigError(f"{path}: ошибка синтаксиса YAML: {e}") from e
+        raise ConfigError(f"{path}: YAML syntax error: {e}") from e
     if data is None:
         return {}
     if not isinstance(data, dict):
-        raise ConfigError(f"{path}: корень файла должен быть словарём")
+        raise ConfigError(f"{path}: root must be a mapping")
     try:
         return _expand_env(data)
     except ConfigError as e:
@@ -156,8 +156,8 @@ def _check_keys(raw: dict[str, Any], allowed: set[str], where: str) -> None:
     unknown = sorted(map(str, set(raw) - allowed))
     if unknown:
         raise ConfigError(
-            f"{where}: неизвестные поля: {', '.join(unknown)} "
-            f"(допустимые: {', '.join(sorted(allowed))})"
+            f"{where}: unknown fields: {', '.join(unknown)} "
+            f"(allowed: {', '.join(sorted(allowed))})"
         )
 
 
@@ -171,17 +171,17 @@ def _typed(raw: dict[str, Any], key: str, default: Any, typ: type, where: str) -
         if typ in (int, float) and not isinstance(value, bool) and isinstance(value, (str, typ, int)):
             value = typ(value)
     except (ValueError, OverflowError):
-        raise ConfigError(f"{where}: поле '{key}' должно быть типа {typ.__name__}") from None
+        raise ConfigError(f"{where}: field '{key}' must be of type {typ.__name__}") from None
     if not isinstance(value, typ) or (typ is not bool and isinstance(value, bool)):
-        raise ConfigError(f"{where}: поле '{key}' должно быть типа {typ.__name__}")
+        raise ConfigError(f"{where}: field '{key}' must be of type {typ.__name__}")
     if typ is float and not math.isfinite(value):
-        raise ConfigError(f"{where}: поле '{key}' должно быть конечным числом")
+        raise ConfigError(f"{where}: field '{key}' must be a finite number")
     return value
 
 
 def _validate_header_name(name: Any, where: str) -> None:
     if not isinstance(name, str) or not _HEADER_NAME_RE.fullmatch(name):
-        raise ConfigError(f"{where}: недопустимое имя HTTP-заголовка")
+        raise ConfigError(f"{where}: invalid HTTP header name")
 
 
 def _resolve(base: Path, value: str) -> Path:
@@ -190,7 +190,7 @@ def _resolve(base: Path, value: str) -> Path:
 
 
 # --------------------------------------------------------------------------- #
-# Разбор секций
+# Section parsing
 # --------------------------------------------------------------------------- #
 _RETRY_KEYS = {"max_attempts", "initial_delay", "backoff_factor", "max_delay", "jitter", "retry_statuses"}
 
@@ -199,11 +199,11 @@ def _parse_retry(raw: Any, base: RetryPolicy, where: str) -> RetryPolicy:
     if raw is None:
         return base
     if not isinstance(raw, dict):
-        raise ConfigError(f"{where}: 'retry' должен быть словарём")
+        raise ConfigError(f"{where}: 'retry' must be a mapping")
     _check_keys(raw, _RETRY_KEYS, where)
     statuses = raw.get("retry_statuses", list(base.retry_statuses))
     if not isinstance(statuses, list) or not all(type(s) is int and 100 <= s <= 599 for s in statuses):
-        raise ConfigError(f"{where}: 'retry_statuses' должен быть списком HTTP-статусов (100..599)")
+        raise ConfigError(f"{where}: 'retry_statuses' must be a list of HTTP status codes (100..599)")
     policy = RetryPolicy(
         max_attempts=_typed(raw, "max_attempts", base.max_attempts, int, where),
         initial_delay=_typed(raw, "initial_delay", base.initial_delay, float, where),
@@ -213,13 +213,13 @@ def _parse_retry(raw: Any, base: RetryPolicy, where: str) -> RetryPolicy:
         retry_statuses=tuple(statuses),
     )
     if policy.max_attempts < 1:
-        raise ConfigError(f"{where}: max_attempts должен быть >= 1")
+        raise ConfigError(f"{where}: max_attempts must be >= 1")
     if policy.initial_delay < 0 or policy.max_delay < 0:
-        raise ConfigError(f"{where}: задержки не могут быть отрицательными")
+        raise ConfigError(f"{where}: delays must be non-negative")
     if policy.backoff_factor < 1:
-        raise ConfigError(f"{where}: backoff_factor должен быть >= 1")
+        raise ConfigError(f"{where}: backoff_factor must be >= 1")
     if not 0 <= policy.jitter < 1:
-        raise ConfigError(f"{where}: jitter должен быть в диапазоне [0, 1)")
+        raise ConfigError(f"{where}: jitter must be in the range [0, 1)")
     return policy
 
 
@@ -227,28 +227,28 @@ _SIGNING_KEYS = {"secret", "signature_header", "signature_algorithm", "signature
 
 
 def _parse_signing(raw: dict[str, Any], where: str, default_header: str | None) -> Signing | None:
-    """Плоские поля secret / signature_* → Signing (или None, если secret нет)."""
+    """Parse flat secret and signature_* fields into Signing (or None if no secret is set)."""
     if "secret" not in raw or raw["secret"] is None:
         extra = (_SIGNING_KEYS - {"secret"}) & set(raw)
         if extra:
-            raise ConfigError(f"{where}: {', '.join(sorted(extra))} указаны без 'secret'")
+            raise ConfigError(f"{where}: {', '.join(sorted(extra))} specified without 'secret'")
         return None
     secret = raw["secret"]
     if not isinstance(secret, str) or not secret.strip():
-        raise ConfigError(f"{where}: 'secret' должен быть непустой строкой (проверьте ${{ENV_VAR}})")
+        raise ConfigError(f"{where}: 'secret' must be a non-empty string (check ${{ENV_VAR}})")
     header = _typed(raw, "signature_header", default_header, str, where)
     if not header:
-        raise ConfigError(f"{where}: нужен 'signature_header'")
+        raise ConfigError(f"{where}: 'signature_header' is required")
     _validate_header_name(header, where)
     algorithm = str(_typed(raw, "signature_algorithm", "sha256", str, where)).lower()
     if algorithm not in ALGORITHMS:
-        raise ConfigError(f"{where}: signature_algorithm должен быть одним из {', '.join(ALGORITHMS)}")
+        raise ConfigError(f"{where}: signature_algorithm must be one of {', '.join(ALGORITHMS)}")
     encoding = str(_typed(raw, "signature_encoding", "hex", str, where)).lower()
     if encoding not in ENCODINGS:
-        raise ConfigError(f"{where}: signature_encoding должен быть одним из {', '.join(ENCODINGS)}")
+        raise ConfigError(f"{where}: signature_encoding must be one of {', '.join(ENCODINGS)}")
     prefix = _typed(raw, "signature_prefix", f"{algorithm}=", str, where)
     if _HEADER_CONTROL_RE.search(prefix):
-        raise ConfigError(f"{where}: 'signature_prefix' содержит недопустимый символ")
+        raise ConfigError(f"{where}: 'signature_prefix' contains an invalid character")
     return Signing(secret=secret, header=header, algorithm=algorithm, prefix=prefix, encoding=encoding)
 
 
@@ -260,7 +260,7 @@ _OUT_KEYS = _SIGNING_KEYS | {
 def _parse_http_url(raw: dict[str, Any], where: str) -> str:
     url = raw.get("url")
     if not isinstance(url, str):
-        raise ConfigError(f"{where}: не задан 'url'")
+        raise ConfigError(f"{where}: 'url' is required")
     try:
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0:
@@ -268,13 +268,13 @@ def _parse_http_url(raw: dict[str, Any], where: str) -> str:
         if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url):
             raise ValueError
     except ValueError:
-        raise ConfigError(f"{where}: 'url' должен быть вида http(s)://host[:port]/path") from None
+        raise ConfigError(f"{where}: 'url' must have the form http(s)://host[:port]/path") from None
     return url
 
 
 def _parse_output(raw: Any, idx: int, settings_timeout: float, settings_retry: RetryPolicy, where: str) -> Output | None:
     if not isinstance(raw, dict):
-        raise ConfigError(f"{where}: каждый элемент outputs должен быть словарём")
+        raise ConfigError(f"{where}: each item in outputs must be a mapping")
     name = _typed(raw, "name", f"output{idx}", str, where)
     where = f"{where} (output '{name}')"
     _check_keys(raw, _OUT_KEYS, where)
@@ -287,27 +287,27 @@ def _parse_output(raw: Any, idx: int, settings_timeout: float, settings_retry: R
     if method is not None:
         method = str(method).upper()
         if method not in HTTP_METHODS:
-            raise ConfigError(f"{where}: method должен быть одним из {', '.join(HTTP_METHODS)}")
+            raise ConfigError(f"{where}: method must be one of {', '.join(HTTP_METHODS)}")
 
     headers = raw.get("headers")
     if headers is None:
         headers = {}
     if not isinstance(headers, dict):
-        raise ConfigError(f"{where}: 'headers' должен быть словарём 'Имя: значение'")
+        raise ConfigError(f"{where}: 'headers' must be a mapping of header names to values")
     remove = raw.get("remove_headers")
     if remove is None:
         remove = []
     if not isinstance(remove, list):
-        raise ConfigError(f"{where}: 'remove_headers' должен быть списком")
+        raise ConfigError(f"{where}: 'remove_headers' must be a list")
     for header in (*headers, *remove):
         _validate_header_name(header, where)
     headers = {k: str(v) for k, v in headers.items()}
     if any(_HEADER_CONTROL_RE.search(value) for value in headers.values()):
-        raise ConfigError(f"{where}: 'headers' содержит недопустимое значение HTTP-заголовка")
+        raise ConfigError(f"{where}: 'headers' contains an invalid HTTP header value")
 
     timeout = _typed(raw, "timeout", settings_timeout, float, where)
     if timeout <= 0:
-        raise ConfigError(f"{where}: timeout должен быть > 0")
+        raise ConfigError(f"{where}: timeout must be > 0")
 
     return Output(
         name=name,
@@ -330,30 +330,30 @@ def _parse_hook(path: Path, settings: Settings) -> Hook | None:
     where = str(path)
     _check_keys(raw, _HOOK_KEYS, where)
     if not _typed(raw, "enabled", True, bool, where):
-        log.info("%s: enabled=false, пропускаю", path.name)
+        log.info("%s: enabled=false, skipping", path.name)
         return None
 
     hook_path = raw.get("path")
     if not isinstance(hook_path, str) or not hook_path.startswith("/") or re.search(r"[?#\s\x00-\x1f\x7f]", hook_path):
-        raise ConfigError(f"{where}: 'path' должен начинаться с '/' и не содержать пробелов, query или фрагмента")
+        raise ConfigError(f"{where}: 'path' must start with '/' and contain no spaces, query or fragment")
     if hook_path in RESERVED_PATHS:
-        raise ConfigError(f"{where}: путь {hook_path} зарезервирован сервисом")
+        raise ConfigError(f"{where}: path {hook_path} is reserved")
 
     methods = raw.get("methods", ["POST"])
     if not isinstance(methods, list) or not methods:
-        raise ConfigError(f"{where}: 'methods' должен быть непустым списком")
+        raise ConfigError(f"{where}: 'methods' must be a non-empty list")
     methods = tuple(dict.fromkeys(str(m).upper() for m in methods))
     bad = [m for m in methods if m not in HTTP_METHODS]
     if bad:
-        raise ConfigError(f"{where}: неподдерживаемые методы: {', '.join(bad)}")
+        raise ConfigError(f"{where}: unsupported methods: {', '.join(bad)}")
 
     response_status = _typed(raw, "response_status", 202, int, where)
     if not 200 <= response_status < 300:
-        raise ConfigError(f"{where}: response_status должен быть 2xx")
+        raise ConfigError(f"{where}: response_status must be 2xx")
 
     raw_outputs = raw.get("outputs")
     if not isinstance(raw_outputs, list) or not raw_outputs:
-        raise ConfigError(f"{where}: 'outputs' должен быть непустым списком")
+        raise ConfigError(f"{where}: 'outputs' must be a non-empty list")
     outputs: list[Output] = []
     for i, item in enumerate(raw_outputs, start=1):
         out = _parse_output(item, i, settings.default_timeout, settings.default_retry, where)
@@ -362,7 +362,7 @@ def _parse_hook(path: Path, settings: Settings) -> Hook | None:
     names = [o.name for o in outputs]
     dupes = sorted({n for n in names if names.count(n) > 1})
     if dupes:
-        raise ConfigError(f"{where}: повторяющиеся имена outputs: {', '.join(dupes)}")
+        raise ConfigError(f"{where}: duplicate output names: {', '.join(dupes)}")
 
     return Hook(
         name=path.stem,
@@ -388,8 +388,8 @@ def _section(raw: dict[str, Any], key: str, allowed: set[str]) -> dict[str, Any]
     if section is None:
         return {}
     if not isinstance(section, dict):
-        raise ConfigError(f"config: секция '{key}' должна быть словарём")
-    _check_keys(section, allowed, f"config: секция '{key}'")
+        raise ConfigError(f"config: section '{key}' must be a mapping")
+    _check_keys(section, allowed, f"config: section '{key}'")
     return section
 
 
@@ -406,10 +406,10 @@ def _parse_system_webhook(raw: dict[str, Any]) -> NotificationWebhook | None:
         return None
     timeout = _typed(section, "timeout", 5.0, float, where)
     if timeout <= 0:
-        raise ConfigError(f"{where}: timeout должен быть > 0")
+        raise ConfigError(f"{where}: timeout must be > 0")
     token = _typed(section, "token", "", str, where)
     if any(ord(char) < 33 or ord(char) > 126 for char in token):
-        raise ConfigError(f"{where}: token содержит недопустимые символы")
+        raise ConfigError(f"{where}: token contains invalid characters")
     return NotificationWebhook(url=_parse_http_url(section, where), timeout=timeout, token=token)
 
 
@@ -425,26 +425,26 @@ def load_settings(path: Path) -> Settings:
 
     level = str(_typed(logging_, "level", "INFO", str, "logging")).upper()
     if level not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
-        raise ConfigError(f"{path}: неизвестный logging.level: {level}")
+        raise ConfigError(f"{path}: unknown logging.level: {level}")
     port = _typed(server, "port", 8080, int, "server")
     if not 1 <= port <= 65535:
-        raise ConfigError(f"{path}: server.port вне диапазона 1..65535")
+        raise ConfigError(f"{path}: server.port is outside the range 1..65535")
 
     default_timeout = _typed(defaults, "timeout", 10.0, float, "defaults")
     if default_timeout <= 0:
-        raise ConfigError(f"{path}: defaults.timeout должен быть > 0")
+        raise ConfigError(f"{path}: defaults.timeout must be > 0")
 
     max_body_mb = _typed(server, "max_body_size_mb", 10.0, float, "server")
     max_body_size = max_body_mb * 1024 * 1024
     if not math.isfinite(max_body_size) or max_body_size < 1:
-        raise ConfigError(f"{path}: server.max_body_size_mb должен задавать конечный размер не меньше одного байта")
+        raise ConfigError(f"{path}: server.max_body_size_mb must specify a finite size of at least one byte")
     max_concurrent = _typed(server, "max_concurrent_requests", 200, int, "server")
     max_pending = _typed(server, "max_pending_deliveries", 10_000, int, "server")
     shutdown_timeout = _typed(server, "shutdown_timeout", 30.0, float, "server")
     if max_concurrent < 1 or max_pending < 1:
-        raise ConfigError(f"{path}: server.max_concurrent_requests и max_pending_deliveries должны быть >= 1")
+        raise ConfigError(f"{path}: server.max_concurrent_requests and max_pending_deliveries must be >= 1")
     if shutdown_timeout < 0:
-        raise ConfigError(f"{path}: server.shutdown_timeout должен быть >= 0")
+        raise ConfigError(f"{path}: server.shutdown_timeout must be >= 0")
 
     return Settings(
         host=_typed(server, "host", "0.0.0.0", str, "server"),
@@ -465,7 +465,7 @@ def load_settings(path: Path) -> Settings:
 
 def load_hooks(settings: Settings) -> list[Hook]:
     if not settings.webhooks_dir.is_dir():
-        raise ConfigError(f"каталог с webhook-ами не найден: {settings.webhooks_dir}")
+        raise ConfigError(f"webhook directory not found: {settings.webhooks_dir}")
 
     files = sorted(
         p for p in settings.webhooks_dir.iterdir()
@@ -476,22 +476,22 @@ def load_hooks(settings: Settings) -> list[Hook]:
         hook = _parse_hook(f, settings)
         if hook is not None:
             if len(hook.outputs) > settings.max_pending_deliveries:
-                raise ConfigError(f"{f}: число активных outputs превышает server.max_pending_deliveries")
+                raise ConfigError(f"{f}: number of active outputs exceeds server.max_pending_deliveries")
             hooks.append(hook)
 
     seen: dict[tuple[str, str], Hook] = {}
     names: dict[str, Hook] = {}
     for hook in hooks:
         if hook.name in names:
-            raise ConfigError(f"{hook.source} и {names[hook.name].source}: одинаковое имя webhook")
+            raise ConfigError(f"{hook.source} and {names[hook.name].source}: duplicate webhook name")
         names[hook.name] = hook
         for method in hook.methods:
             key = (method, hook.path)
             if key in seen:
-                raise ConfigError(f"{hook.source} и {seen[key].source}: повторяется {method} {hook.path}")
+                raise ConfigError(f"{hook.source} and {seen[key].source}: duplicate route {method} {hook.path}")
             seen[key] = hook
     if not hooks:
-        raise ConfigError(f"в {settings.webhooks_dir} нет ни одного включённого webhook (*.yaml)")
+        raise ConfigError(f"no enabled webhooks (*.yaml) found in {settings.webhooks_dir}")
     return hooks
 
 
