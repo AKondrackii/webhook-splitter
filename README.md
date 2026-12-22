@@ -85,12 +85,16 @@ docker compose up -d
 Check the service status.
 
 ```bash
-curl http://localhost:8080/healthz
+curl http://localhost:8080/health
 ```
 
 ```json
 {"status":"ok","pending_deliveries":0}
 ```
+
+The Docker image checks `/health` every 30 seconds. The healthcheck settings
+can also be adjusted in `compose.yaml`. Use `docker compose ps` to view the
+container's health status.
 
 ### 4. Send a test webhook
 
@@ -135,7 +139,7 @@ is required to start the service.
 | `outputs` | List of recipients |
 
 Supported HTTP methods are `GET`, `POST`, `PUT`, `PATCH` and `DELETE`.
-The `/healthz` path is reserved for health checks.
+The `/health` path is reserved for health checks.
 
 ### Recipients (`outputs`)
 

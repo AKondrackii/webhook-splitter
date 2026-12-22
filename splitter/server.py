@@ -60,7 +60,7 @@ def _make_handler(hook: Hook):
     return handler
 
 
-async def _healthz(request: web.Request) -> web.Response:
+async def _health(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "pending_deliveries": request.app[FORWARDER].pending})
 
 
@@ -79,7 +79,7 @@ def create_app(settings: Settings, hooks: list[Hook], *, log_routes: bool = True
         await forwarder.close(settings.shutdown_timeout)
 
     app.cleanup_ctx.append(forwarder_ctx)
-    app.router.add_get("/healthz", _healthz)
+    app.router.add_get("/health", _health)
 
     for hook in hooks:
         handler = _make_handler(hook)

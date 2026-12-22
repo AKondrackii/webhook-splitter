@@ -25,7 +25,7 @@ from .signing import ALGORITHMS, ENCODINGS, Signing
 log = logging.getLogger("splitter.config")
 
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
-RESERVED_PATHS = {"/healthz"}
+RESERVED_PATHS = {"/health"}
 
 
 class ConfigError(Exception):

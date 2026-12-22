@@ -74,6 +74,11 @@ class ConfigTests(unittest.TestCase):
         with patch("splitter.config.random.uniform", return_value=0.2):
             self.assertEqual(RetryPolicy(max_delay=2).delay_for(5000), 2)
 
+    def test_health_path_is_reserved(self):
+        self.hook["path"] = "/health"
+        with self.assertRaisesRegex(ConfigError, "reserved"):
+            load_config(write_config(self.directory, {}, self.hook))
+
     def test_notification_config(self):
         config = write_config(self.directory, {}, self.hook)
         with patch.dict(os.environ, {"SYSTEM_WEBHOOK_ENABLED": "false"}):
@@ -177,6 +182,11 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(source, "webhook-splitter")
             self.assertEqual(startup["port"], port)
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as client:
+                async with client.get(f"http://127.0.0.1:{port}/health") as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(await response.json(), {"status": "ok", "pending_deliveries": 0})
+                async with client.get(f"http://127.0.0.1:{port}/healthz") as response:
+                    self.assertEqual(response.status, 404)
                 async with client.post(f"http://127.0.0.1:{port}/hooks/test", data=b"test") as response:
                     self.assertEqual(response.status, 202)
                     delivery_id = (await response.json())["delivery_id"]
@@ -306,8 +316,11 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                 async with client.post(url, data=body, headers=headers) as response:
                     self.assertEqual(response.status, 503)
                     self.assertEqual(response.headers["Retry-After"], "5")
-                async with client.get(splitter.make_url("/healthz")) as response:
-                    self.assertGreater((await response.json())["pending_deliveries"], 0)
+                async with client.get(splitter.make_url("/health")) as response:
+                    self.assertEqual(response.status, 200)
+                    health = await response.json()
+                    self.assertEqual(health["status"], "ok")
+                    self.assertGreater(health["pending_deliveries"], 0)
             finally:
                 release.set()
             await asyncio.wait_for(retried.wait(), 5)

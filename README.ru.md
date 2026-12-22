@@ -84,12 +84,15 @@ docker compose up -d
 Проверьте состояние сервиса.
 
 ```bash
-curl http://localhost:8080/healthz
+curl http://localhost:8080/health
 ```
 
 ```json
 {"status":"ok","pending_deliveries":0}
 ```
+
+Docker-образ проверяет `/health` каждые 30 секунд. Настройки healthcheck можно
+изменить в `compose.yaml`. Состояние контейнера показывает `docker compose ps`.
 
 ### 4. Отправьте тестовый webhook
 
@@ -133,7 +136,7 @@ sudo nginx -t && sudo systemctl reload nginx
 | `response_status` | HTTP-статус успешного приёма, по умолчанию `202` |
 | `outputs` | Список получателей |
 
-Поддерживаются методы `GET`, `POST`, `PUT`, `PATCH`, `DELETE`. Путь `/healthz`
+Поддерживаются методы `GET`, `POST`, `PUT`, `PATCH`, `DELETE`. Путь `/health`
 зарезервирован для проверки состояния сервиса.
 
 ### Получатели (`outputs`)

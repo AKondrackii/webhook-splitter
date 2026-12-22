@@ -65,6 +65,22 @@ jobs:
           cp tests/fixtures/config/webhooks/smoke.yaml config/webhooks/
           docker compose run --rm --no-deps --pull never webhook-splitter --check
 
+      - name: Check image health
+        run: |
+          container_id="$(docker run -d --health-interval=2s \
+            --mount "type=bind,source=$PWD/tests/fixtures/config,target=/app/config,readonly" \
+            kondrackii/webhook-splitter:latest)"
+          trap 'docker rm -f "$container_id" >/dev/null' EXIT
+          for attempt in {1..15}; do
+            if [ "$(docker inspect --format '{{.State.Health.Status}}' "$container_id")" = "healthy" ]; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs "$container_id"
+          docker inspect --format '{{json .State.Health}}' "$container_id"
+          exit 1
+
       - name: Run tests in the image
         run: |
           docker run --rm --entrypoint python \

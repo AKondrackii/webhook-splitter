@@ -7,5 +7,11 @@ services:
     volumes:
       - ./config:/app/config:ro
       - /var/log/webhook-splitter:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--noproxy", "127.0.0.1", "-o", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     restart: always
     stop_grace_period: 45s
