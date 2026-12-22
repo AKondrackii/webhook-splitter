@@ -1,7 +1,10 @@
 import asyncio
 import gzip
 import hmac
+import logging
 import os
+import socket
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +17,7 @@ from aiohttp.test_utils import TestServer
 
 from splitter.config import ConfigError, RetryPolicy, load_config
 from splitter.forwarder import _parse_retry_after
+from splitter.notifications import Notifications
 from splitter.server import create_app
 
 
@@ -70,8 +74,161 @@ class ConfigTests(unittest.TestCase):
         with patch("splitter.config.random.uniform", return_value=0.2):
             self.assertEqual(RetryPolicy(max_delay=2).delay_for(5000), 2)
 
+    def test_notification_config(self):
+        config = write_config(self.directory, {}, self.hook)
+        with patch.dict(os.environ, {"SYSTEM_WEBHOOK_ENABLED": "false"}):
+            settings, _ = load_config(config)
+        self.assertIsNone(settings.system_webhook)
+
+        env = {
+            "SYSTEM_WEBHOOK_ENABLED": "true",
+            "SYSTEM_WEBHOOK_URL": "http://localhost:9000/events",
+            "SYSTEM_WEBHOOK_TOKEN": "test-token",
+            "SYSTEM_WEBHOOK_TIMEOUT": "1",
+        }
+        with patch.dict(os.environ, env):
+            settings, _ = load_config(config)
+            self.assertEqual(settings.system_webhook.url, env["SYSTEM_WEBHOOK_URL"])
+            self.assertEqual(settings.system_webhook.timeout, 1)
+            self.assertEqual(settings.system_webhook.token, env["SYSTEM_WEBHOOK_TOKEN"])
+            self.assertNotIn(env["SYSTEM_WEBHOOK_TOKEN"], repr(settings.system_webhook))
+
+            config = write_config(self.directory, {"notifications": {"system": {"enabled": False}}}, self.hook)
+            settings, _ = load_config(config)
+            self.assertIsNone(settings.system_webhook)
+
+        for invalid in (
+            {"enabled": True, "url": ""},
+            {"enabled": True, "url": "file:///tmp/test"},
+            {"enabled": True, "url": "https://example.com", "timeout": 0},
+            {"enabled": True, "url": "https://example.com", "token": "test\r\nInjected: value"},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
+                load_config(write_config(self.directory, {"notifications": {"system": invalid}}, self.hook))
+
 
 class DeliveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cli_notifications(self):
+        events = asyncio.Queue()
+
+        async def receive(request):
+            events.put_nowait((await request.json(), request.headers.get("Authorization")))
+            return web.Response(status=204)
+
+        async def reject(request):
+            return web.Response(status=400)
+
+        sink_app = web.Application()
+        sink_app.router.add_post("/events", receive)
+        sink_app.router.add_post("/reject", reject)
+        sink = TestServer(sink_app)
+        await sink.start_server()
+        self.addAsyncCleanup(sink.close)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        endpoint = str(sink.make_url("/events"))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        broken_log_dir = Path(temp.name) / "not-a-directory"
+        broken_log_dir.write_text("test", encoding="utf-8")
+        settings = {
+            "server": {"host": "127.0.0.1", "port": port},
+            "logging": {"dir": str(broken_log_dir)},
+        }
+        env = {
+            **os.environ,
+            "SYSTEM_WEBHOOK_ENABLED": "true",
+            "SYSTEM_WEBHOOK_URL": endpoint,
+            "SYSTEM_WEBHOOK_TOKEN": "test-token",
+            "SYSTEM_WEBHOOK_TIMEOUT": "5",
+        }
+        hook = {"path": "/hooks/test", "outputs": [{"url": str(sink.make_url("/reject"))}]}
+        config = write_config(temp.name, settings, hook)
+        command = (sys.executable, "-m", "splitter", "--config", str(config))
+
+        check = await asyncio.create_subprocess_exec(*command, "--check", env=env, stdout=asyncio.subprocess.PIPE)
+        await asyncio.wait_for(check.communicate(), 5)
+        self.assertEqual(check.returncode, 0)
+        self.assertTrue(events.empty())
+
+        failed = await asyncio.create_subprocess_exec(*command, env=env, stderr=asyncio.subprocess.PIPE)
+        await asyncio.wait_for(failed.communicate(), 5)
+        self.assertEqual(failed.returncode, 1)
+        event, authorization = await asyncio.wait_for(events.get(), 5)
+        self.assertEqual(event["event"], "error")
+        self.assertEqual(authorization, "Bearer test-token")
+        self.assertNotIn("test-token", str(event))
+        self.assertIn("Не удалось настроить логи", event["message"])
+        self.assertTrue(events.empty())
+
+        settings["logging"]["dir"] = str(Path(temp.name) / "logs")
+        write_config(temp.name, settings, hook)
+        process = await asyncio.create_subprocess_exec(
+            *command, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            startup, authorization = await asyncio.wait_for(events.get(), 5)
+            self.assertEqual(startup["event"], "startup")
+            self.assertEqual(authorization, "Bearer test-token")
+            self.assertEqual(startup["port"], port)
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as client:
+                async with client.post(f"http://127.0.0.1:{port}/hooks/test", data=b"test") as response:
+                    self.assertEqual(response.status, 202)
+                    delivery_id = (await response.json())["delivery_id"]
+            error, authorization = await asyncio.wait_for(events.get(), 5)
+            self.assertEqual(error["event"], "error")
+            self.assertEqual(authorization, "Bearer test-token")
+            self.assertIn(f"delivery={delivery_id}", error["message"])
+            self.assertIn("HTTP 400", error["message"])
+        finally:
+            if process.returncode is None:
+                process.terminate()
+            await asyncio.wait_for(process.communicate(), 10)
+        self.assertEqual(process.returncode, 0)
+        self.assertTrue(events.empty())
+
+    async def test_startup_and_unified_error_notifications(self):
+        events = []
+        authorization_headers = []
+        delivered = asyncio.Event()
+
+        async def receive(request):
+            events.append(await request.json())
+            authorization_headers.append(request.headers.get("Authorization"))
+            if len(events) == 3:
+                delivered.set()
+            return web.Response(status=500 if len(events) == 2 else 204)
+
+        sink_app = web.Application()
+        sink_app.router.add_post("/events", receive)
+        sink = TestServer(sink_app)
+        await sink.start_server()
+        self.addAsyncCleanup(sink.close)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        endpoint = str(sink.make_url("/events"))
+        settings, _ = load_config(write_config(temp.name, {
+            "notifications": {
+                "system": {"enabled": True, "url": endpoint, "token": ""},
+            },
+        }, {"path": "/hooks/test", "outputs": [{"url": endpoint}]}))
+
+        async with Notifications(settings) as notifications:
+            notifications.startup(1)
+            logging.getLogger("splitter.forwarder").warning("Временная ошибка")
+            logging.getLogger("splitter.forwarder").error("Окончательная ошибка доставки")
+            logging.getLogger("splitter.server").critical("Аварийная ошибка")
+            await asyncio.wait_for(delivered.wait(), 5)
+
+        self.assertEqual([event["event"] for event in events], ["startup", "error", "error"])
+        self.assertEqual(events[0]["hooks_count"], 1)
+        self.assertEqual(events[1]["message"], "Окончательная ошибка доставки")
+        self.assertEqual(events[1]["logger"], "splitter.forwarder")
+        self.assertEqual(events[2]["level"], "CRITICAL")
+        self.assertTrue(all(event["service"] == "webhook-splitter" for event in events))
+        self.assertEqual(authorization_headers, [None, None, None])
+
     async def test_signed_gzip_fanout_retry_and_overload(self):
         requests = {"pass": [], "sign": []}
         first_attempt = asyncio.Event()

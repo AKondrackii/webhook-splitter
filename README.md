@@ -205,6 +205,52 @@ outputs:
 
 ## Просмотр логов и управление
 
+### Системный webhook
+
+Один системный webhook получает уведомления о запуске и всех ошибках.
+По умолчанию он отключён. Для включения укажите адрес в `environment` сервиса
+`webhook-splitter` в `compose.yaml`.
+
+```yaml
+environment:
+  SYSTEM_WEBHOOK_ENABLED: "true"
+  SYSTEM_WEBHOOK_URL: "https://example.com/system"
+  SYSTEM_WEBHOOK_TIMEOUT: "5"
+```
+
+Токен задайте в `.env`, который Compose передаёт через `env_file`.
+
+```dotenv
+SYSTEM_WEBHOOK_TOKEN=your-token
+```
+
+Также его можно передать непосредственно в `environment`. Если указан
+`SYSTEM_WEBHOOK_TOKEN`, сервис отправляет заголовок `Authorization: Bearer <token>`
+с каждым уведомлением. Для адресов без авторизации оставьте токен пустым.
+После изменения выполните `docker compose up -d --force-recreate`.
+Для запуска без Docker можно задать те же переменные окружения или параметры
+`notifications.system` в `config/config.yaml`. Уведомления отправляются
+на общий URL методом `POST` с JSON:
+
+- `event: startup` — после успешного запуска HTTP-сервера. Дополнительно
+  передаются `host`, `port` и `hooks_count`.
+- `event: error` — общий webhook для всех записей ERROR/CRITICAL, включая
+  окончательно недоставленные запросы, переполнение очереди, ошибки настройки
+  логов и аварийную остановку. Дополнительно передаются `level` и `logger`.
+
+Оба события содержат `service`, `version`, `hostname`, `timestamp` (UTC)
+и `message`. Временные сбои доставки (WARNING) не отправляются, пока доставка
+не завершится окончательной ошибкой. Если глобальный config.yaml невозможно
+загрузить, адрес webhook ещё неизвестен, поэтому ошибка выводится в stderr.
+Подробности ошибок YAML остаются в локальном выводе.
+
+Уведомления отправляются в фоне, одной попыткой, с отдельной очередью на 1000
+событий. Сбой отправки уведомления записывается как WARNING. При остановке
+сервис ждёт отправки уведомлений до 5 секунд. Команда `--check` проверяет
+настройки без отправки уведомлений.
+
+### Логи
+
 ```bash
 docker compose ps
 docker compose logs -f webhook-splitter

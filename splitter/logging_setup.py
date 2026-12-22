@@ -41,8 +41,10 @@ def setup_logging(settings: Settings) -> None:
 
     root = logging.getLogger()
     root.handlers.clear()
-    root.setLevel(settings.log_level)
+    level = logging.getLevelName(settings.log_level)
+    root.setLevel(min(level, logging.ERROR) if settings.system_webhook else level)
     for handler in handlers:
+        handler.setLevel(max(level, handler.level))
         handler.setFormatter(formatter)
         root.addHandler(handler)
 

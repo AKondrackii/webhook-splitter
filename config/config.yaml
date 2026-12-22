@@ -15,6 +15,14 @@ logging:
   level: INFO                     # DEBUG | INFO | WARNING | ERROR
   console: true                   # дублировать в stdout (journald / docker logs)
 
+# Служебные уведомления (JSON POST).
+notifications:
+  system:
+    enabled: "${SYSTEM_WEBHOOK_ENABLED:-false}"
+    url: "${SYSTEM_WEBHOOK_URL:-}"  # запуск и все ERROR/CRITICAL
+    token: "${SYSTEM_WEBHOOK_TOKEN:-}"  # Bearer token (необязательно)
+    timeout: "${SYSTEM_WEBHOOK_TIMEOUT:-5}"
+
 webhooks_dir: ./webhooks          # один *.yaml = один входящий webhook
                                   # файлы, начинающиеся с "_" или ".", игнорируются
 

@@ -13,7 +13,7 @@ import math
 import os
 import random
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -85,6 +85,13 @@ class Hook:
 
 
 @dataclass(frozen=True)
+class NotificationWebhook:
+    url: str
+    timeout: float = 5.0
+    token: str = field(default="", repr=False)
+
+
+@dataclass(frozen=True)
 class Settings:
     host: str
     port: int
@@ -98,6 +105,7 @@ class Settings:
     webhooks_dir: Path
     default_timeout: float
     default_retry: RetryPolicy
+    system_webhook: NotificationWebhook | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -249,15 +257,7 @@ _OUT_KEYS = _SIGNING_KEYS | {
 }
 
 
-def _parse_output(raw: Any, idx: int, settings_timeout: float, settings_retry: RetryPolicy, where: str) -> Output | None:
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{where}: каждый элемент outputs должен быть словарём")
-    name = _typed(raw, "name", f"output{idx}", str, where)
-    where = f"{where} (output '{name}')"
-    _check_keys(raw, _OUT_KEYS, where)
-    if not _typed(raw, "enabled", True, bool, where):
-        return None
-
+def _parse_http_url(raw: dict[str, Any], where: str) -> str:
     url = raw.get("url")
     if not isinstance(url, str):
         raise ConfigError(f"{where}: не задан 'url'")
@@ -269,6 +269,19 @@ def _parse_output(raw: Any, idx: int, settings_timeout: float, settings_retry: R
             raise ValueError
     except ValueError:
         raise ConfigError(f"{where}: 'url' должен быть вида http(s)://host[:port]/path") from None
+    return url
+
+
+def _parse_output(raw: Any, idx: int, settings_timeout: float, settings_retry: RetryPolicy, where: str) -> Output | None:
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: каждый элемент outputs должен быть словарём")
+    name = _typed(raw, "name", f"output{idx}", str, where)
+    where = f"{where} (output '{name}')"
+    _check_keys(raw, _OUT_KEYS, where)
+    if not _typed(raw, "enabled", True, bool, where):
+        return None
+
+    url = _parse_http_url(raw, where)
 
     method = raw.get("method")
     if method is not None:
@@ -367,7 +380,7 @@ _SERVER_KEYS = {
 }
 _LOGGING_KEYS = {"dir", "level", "console"}
 _DEFAULTS_KEYS = {"timeout", "retry"}
-_ROOT_KEYS = {"server", "logging", "defaults", "webhooks_dir"}
+_ROOT_KEYS = {"server", "logging", "defaults", "webhooks_dir", "notifications"}
 
 
 def _section(raw: dict[str, Any], key: str, allowed: set[str]) -> dict[str, Any]:
@@ -380,12 +393,34 @@ def _section(raw: dict[str, Any], key: str, allowed: set[str]) -> dict[str, Any]
     return section
 
 
-def _parse_settings(path: Path) -> Settings:
+def _parse_system_webhook(raw: dict[str, Any]) -> NotificationWebhook | None:
+    section = {
+        "enabled": os.environ.get("SYSTEM_WEBHOOK_ENABLED", "false"),
+        "url": os.environ.get("SYSTEM_WEBHOOK_URL", ""),
+        "token": os.environ.get("SYSTEM_WEBHOOK_TOKEN", ""),
+        "timeout": os.environ.get("SYSTEM_WEBHOOK_TIMEOUT", "5"),
+        **_section(raw, "system", {"enabled", "url", "timeout", "token"}),
+    }
+    where = "notifications.system"
+    if not _typed(section, "enabled", False, bool, where):
+        return None
+    timeout = _typed(section, "timeout", 5.0, float, where)
+    if timeout <= 0:
+        raise ConfigError(f"{where}: timeout должен быть > 0")
+    token = _typed(section, "token", "", str, where)
+    if any(ord(char) < 33 or ord(char) > 126 for char in token):
+        raise ConfigError(f"{where}: token содержит недопустимые символы")
+    return NotificationWebhook(url=_parse_http_url(section, where), timeout=timeout, token=token)
+
+
+def load_settings(path: Path) -> Settings:
+    path = path.resolve()
     raw = _load_yaml(path)
     _check_keys(raw, _ROOT_KEYS, str(path))
     server = _section(raw, "server", _SERVER_KEYS)
     logging_ = _section(raw, "logging", _LOGGING_KEYS)
     defaults = _section(raw, "defaults", _DEFAULTS_KEYS)
+    notifications = _section(raw, "notifications", {"system"})
     base = path.parent
 
     level = str(_typed(logging_, "level", "INFO", str, "logging")).upper()
@@ -424,12 +459,11 @@ def _parse_settings(path: Path) -> Settings:
         webhooks_dir=_resolve(base, _typed(raw, "webhooks_dir", "./webhooks", str, "config")),
         default_timeout=default_timeout,
         default_retry=_parse_retry(defaults.get("retry"), RetryPolicy(), "defaults"),
+        system_webhook=_parse_system_webhook(notifications),
     )
 
 
-def load_config(config_path: Path) -> tuple[Settings, list[Hook]]:
-    config_path = config_path.resolve()
-    settings = _parse_settings(config_path)
+def load_hooks(settings: Settings) -> list[Hook]:
     if not settings.webhooks_dir.is_dir():
         raise ConfigError(f"каталог с webhook-ами не найден: {settings.webhooks_dir}")
 
@@ -458,4 +492,9 @@ def load_config(config_path: Path) -> tuple[Settings, list[Hook]]:
             seen[key] = hook
     if not hooks:
         raise ConfigError(f"в {settings.webhooks_dir} нет ни одного включённого webhook (*.yaml)")
-    return settings, hooks
+    return hooks
+
+
+def load_config(config_path: Path) -> tuple[Settings, list[Hook]]:
+    settings = load_settings(config_path)
+    return settings, load_hooks(settings)
