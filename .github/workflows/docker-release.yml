@@ -47,25 +47,26 @@ jobs:
           context: .
           platforms: linux/amd64
           load: true
-          tags: webhook-splitter:test
+          tags: kondrackii/webhook-splitter:latest
 
       - name: Check mounted configuration with Docker Compose
-        env:
-          WEBHOOK_SPLITTER_IMAGE: webhook-splitter:test
-          WEBHOOK_SPLITTER_CONFIG_DIR: ./tests/fixtures/config
-        run: docker compose run --rm --no-deps --pull never webhook-splitter --check
+        run: |
+          cp .env.example .env
+          mkdir -p config/webhooks
+          cp tests/fixtures/config/webhooks/smoke.yaml config/webhooks/
+          docker compose run --rm --no-deps --pull never webhook-splitter --check
 
       - name: Run tests in the image
         run: |
           docker run --rm --entrypoint python \
             --mount "type=bind,source=$PWD/tests,target=/app/tests,readonly" \
-            webhook-splitter:test -m unittest discover -s tests -v
+            kondrackii/webhook-splitter:latest -m unittest discover -s tests -v
 
       - name: Prepare image tags
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: docker.io/${{ vars.DOCKERHUB_NAMESPACE || env.DOCKERHUB_USERNAME }}/webhook-splitter
+          images: docker.io/kondrackii/webhook-splitter
           flavor: latest=false
           tags: |
             type=ref,event=tag
